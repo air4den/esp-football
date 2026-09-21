@@ -47,6 +47,7 @@ type summaryTeamLogo struct {
 
 type summaryTeam struct {
 	Abbreviation string            `json:"abbreviation"`
+	DisplayName  string            `json:"displayName"`
 	Logos        []summaryTeamLogo `json:"logos"`
 }
 
@@ -84,6 +85,8 @@ type summaryResp struct {
 type currentMatch struct {
 	HomeTeam     string `json:"home_team"`
 	AwayTeam     string `json:"away_team"`
+	HomeTeamFull string `json:"home_team_full,omitempty"`
+	AwayTeamFull string `json:"away_team_full,omitempty"`
 	HomeScore    string `json:"home_score"`
 	AwayScore    string `json:"away_score"`
 	HomeImageURL string `json:"home_image_url,omitempty"`
@@ -93,9 +96,10 @@ type currentMatch struct {
 
 // nextMatch describes the next scheduled match.
 type nextMatch struct {
-	Date             string `json:"date"`            // YYYY-MM-DD UTC
-	Time             string `json:"time"`            // HH:MMZ
-	Opponent         string `json:"opponent"`        // abbreviation
+	Date             string `json:"date"`                    // YYYY-MM-DD UTC
+	Time             string `json:"time"`                    // HH:MMZ
+	Opponent         string `json:"opponent"`                // abbreviation
+	OpponentFull     string `json:"opponent_full,omitempty"` // full display name
 	OpponentImageURL string `json:"opponent_image_url,omitempty"`
 }
 
@@ -227,7 +231,8 @@ func findNextMatch(items []struct{ Ref string `json:"$ref"` }, startIdx int, now
 			Opponent: "",
 		}
 		if opp != nil {
-			nm.Opponent = opp.Team.Abbreviation
+			nm.Opponent         = opp.Team.Abbreviation
+			nm.OpponentFull     = opp.Team.DisplayName
 			nm.OpponentImageURL = opp.Team.LogoURL()
 		}
 		return nm
@@ -282,7 +287,8 @@ func run() response {
 				Opponent: "",
 			}
 			if opp != nil {
-				nm.Opponent = opp.Team.Abbreviation
+				nm.Opponent         = opp.Team.Abbreviation
+				nm.OpponentFull     = opp.Team.DisplayName
 				nm.OpponentImageURL = opp.Team.LogoURL()
 			}
 
@@ -312,6 +318,8 @@ func run() response {
 				CurrentMatch: &currentMatch{
 					HomeTeam:     home.Team.Abbreviation,
 					AwayTeam:     away.Team.Abbreviation,
+					HomeTeamFull: home.Team.DisplayName,
+					AwayTeamFull: away.Team.DisplayName,
 					HomeScore:    scoreStr(home.Score),
 					AwayScore:    scoreStr(away.Score),
 					HomeImageURL: home.Team.LogoURL(),
@@ -329,6 +337,8 @@ func run() response {
 					CurrentMatch: &currentMatch{
 						HomeTeam:     home.Team.Abbreviation,
 						AwayTeam:     away.Team.Abbreviation,
+						HomeTeamFull: home.Team.DisplayName,
+						AwayTeamFull: away.Team.DisplayName,
 						HomeScore:    scoreStr(home.Score),
 						AwayScore:    scoreStr(away.Score),
 						HomeImageURL: home.Team.LogoURL(),

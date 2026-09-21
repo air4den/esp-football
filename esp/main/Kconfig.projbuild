@@ -10,12 +10,20 @@ menu "ESP Football Config"
         string "WiFi Password"
         default "mypassword"
         help
-            Password for the WiFi network.
+            Password for the WiFi network. Leave empty for open networks.
 
     config FOOTBALL_LAMBDA_URL
         string "Lambda function URL"
         default "https://your-lambda-url.lambda-url.us-east-2.on.aws/"
         help
             Public HTTPS URL of the esp-football Lambda function.
+
+    config FOOTBALL_BUTTON_GPIO
+        int "Button GPIO pin (display mode toggle)"
+        default 5
+        help
+            GPIO number for the display mode toggle button.
+            D5 = GPIO5 on the Adafruit ESP32-S3 TFT Feather.
+            Button should connect GPIO to GND (active-low, internal pull-up enabled).
 
 endmenu

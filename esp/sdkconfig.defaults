@@ -1,5 +1,23 @@
-CONFIG_LV_FONT_MONTSERRAT_42=y
+CONFIG_LV_FONT_MONTSERRAT_12=y
+CONFIG_LV_FONT_DEFAULT_MONTSERRAT_12=y
 
 # Flash size — board has 4MB
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+
+# Partition table — single app large (1.5MB app + 1.5MB spiffs)
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
+# Compiler — optimize for size
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# WiFi defaults (override in sdkconfig.defaults.local)
+CONFIG_FOOTBALL_WIFI_SSID="YourNetworkName"
+CONFIG_FOOTBALL_WIFI_PASSWORD="YourPassword"
+CONFIG_FOOTBALL_LAMBDA_URL="https://your-lambda-url.lambda-url.us-east-2.on.aws/"
+
+# Button GPIO — D5 = GPIO5 on Adafruit ESP32-S3 TFT Feather
+CONFIG_FOOTBALL_BUTTON_GPIO=5
+
+# SNTP — use LWIP SNTP built into ESP-IDF
+CONFIG_LWIP_DHCP_GET_NTP_SRV=y
