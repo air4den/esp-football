@@ -10,8 +10,8 @@ import (
 )
 
 // Configuration
-const teamID = "464" 	// 364 = Liverpool FC. Change to any ESPN soccer team ID.
-						// Other ESPN team IDs: 660=USMNT, 655=Saudi Arabia, 382=Man City, 478=France, 464=Norway
+const teamID = "364" // 364 = Liverpool FC. Change to any ESPN soccer team ID.
+// Other ESPN team IDs: 660=USMNT, 655=Saudi Arabia, 382=Man City, 478=France, 464=Norway
 
 // URLs
 const (
@@ -198,7 +198,9 @@ func homeAwayOf(comps []summaryCompetitor) (home, away summaryCompetitor) {
 
 // findNextMatch scans event refs starting at startIdx for the first future
 // "pre" event and returns a populated nextMatch, or nil if none found.
-func findNextMatch(items []struct{ Ref string `json:"$ref"` }, startIdx int, now time.Time) *nextMatch {
+func findNextMatch(items []struct {
+	Ref string `json:"$ref"`
+}, startIdx int, now time.Time) *nextMatch {
 	for i := startIdx; i < len(items); i++ {
 		m := leagueEventRe.FindStringSubmatch(items[i].Ref)
 		if m == nil {
@@ -231,8 +233,8 @@ func findNextMatch(items []struct{ Ref string `json:"$ref"` }, startIdx int, now
 			Opponent: "",
 		}
 		if opp != nil {
-			nm.Opponent         = opp.Team.Abbreviation
-			nm.OpponentFull     = opp.Team.DisplayName
+			nm.Opponent = opp.Team.Abbreviation
+			nm.OpponentFull = opp.Team.DisplayName
 			nm.OpponentImageURL = opp.Team.LogoURL()
 		}
 		return nm
@@ -287,8 +289,8 @@ func run() response {
 				Opponent: "",
 			}
 			if opp != nil {
-				nm.Opponent         = opp.Team.Abbreviation
-				nm.OpponentFull     = opp.Team.DisplayName
+				nm.Opponent = opp.Team.Abbreviation
+				nm.OpponentFull = opp.Team.DisplayName
 				nm.OpponentImageURL = opp.Team.LogoURL()
 			}
 
