@@ -124,7 +124,6 @@ func noneResponse() response {
 
 func fetchJSON(url string, dest interface{}) error {
 	req, _ := http.NewRequest("GET", url, nil)
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible)")
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
@@ -201,28 +200,41 @@ func homeAwayOf(comps []summaryCompetitor) (home, away summaryCompetitor) {
 func findNextMatch(items []struct {
 	Ref string `json:"$ref"`
 }, startIdx int, now time.Time) *nextMatch {
+	fmt.Printf("[findNextMatch] scanning from idx=%d, total=%d\n", startIdx, len(items))
 	for i := startIdx; i < len(items); i++ {
 		m := leagueEventRe.FindStringSubmatch(items[i].Ref)
 		if m == nil {
+			fmt.Printf("[findNextMatch] idx=%d: ref did not match regex, skipping\n", i)
 			continue
 		}
 		league, eventID := m[1], m[2]
 
 		var s summaryResp
 		if err := fetchJSON(fmt.Sprintf(summaryFmt, league, eventID), &s); err != nil {
+			fmt.Printf("[findNextMatch] idx=%d: ERROR fetching summary for event %s: %v\n", i, eventID, err)
 			continue
 		}
 		if len(s.Header.Competitions) == 0 {
+			fmt.Printf("[findNextMatch] idx=%d: no competitions, skipping\n", i)
 			continue
 		}
 
 		comp := s.Header.Competitions[0]
-		if comp.Status.Type.State != "pre" {
+		state := comp.Status.Type.State
+		kickoff, err := parseDate(comp.Date)
+		if err != nil {
+			fmt.Printf("[findNextMatch] idx=%d: ERROR parsing date %q: %v\n", i, comp.Date, err)
 			continue
 		}
+		fmt.Printf("[findNextMatch] idx=%d: event=%s state=%s kickoff=%s after=%v\n",
+			i, eventID, state, kickoff.UTC().Format(time.RFC3339), kickoff.After(now))
 
-		kickoff, err := parseDate(comp.Date)
-		if err != nil || !kickoff.After(now) {
+		if state != "pre" {
+			fmt.Printf("[findNextMatch] idx=%d: state is %q not pre, skipping\n", i, state)
+			continue
+		}
+		if !kickoff.After(now) {
+			fmt.Printf("[findNextMatch] idx=%d: kickoff is not in the future, skipping\n", i)
 			continue
 		}
 
@@ -237,8 +249,10 @@ func findNextMatch(items []struct {
 			nm.OpponentFull = opp.Team.DisplayName
 			nm.OpponentImageURL = opp.Team.LogoURL()
 		}
+		fmt.Printf("[findNextMatch] found next match: %s vs %s on %s\n", eventID, nm.Opponent, nm.Date)
 		return nm
 	}
+	fmt.Println("[findNextMatch] no future pre event found, returning nil")
 	return nil
 }
 
@@ -247,9 +261,15 @@ func findNextMatch(items []struct {
 func run() response {
 	// Step 1: fetch the team's event list
 	var core coreEventsResp
-	if err := fetchJSON(coreEventsURL, &core); err != nil || len(core.Items) == 0 {
+	if err := fetchJSON(coreEventsURL, &core); err != nil {
+		fmt.Printf("[run] ERROR fetching events list: %v\n", err)
 		return noneResponse()
 	}
+	if len(core.Items) == 0 {
+		fmt.Println("[run] ERROR: events list is empty")
+		return noneResponse()
+	}
+	fmt.Printf("[run] Fetched %d events, now=%s\n", len(core.Items), time.Now().UTC().Format(time.RFC3339))
 
 	now := time.Now().UTC()
 
@@ -257,15 +277,19 @@ func run() response {
 	for idx, item := range core.Items {
 		m := leagueEventRe.FindStringSubmatch(item.Ref)
 		if m == nil {
+			fmt.Printf("[run] event[%d]: ref did not match regex, skipping (%s)\n", idx, item.Ref)
 			continue
 		}
 		league, eventID := m[1], m[2]
 
 		var s summaryResp
-		if err := fetchJSON(fmt.Sprintf(summaryFmt, league, eventID), &s); err != nil {
+		summaryURL := fmt.Sprintf(summaryFmt, league, eventID)
+		if err := fetchJSON(summaryURL, &s); err != nil {
+			fmt.Printf("[run] event[%d]: ERROR fetching summary %s: %v\n", idx, summaryURL, err)
 			continue
 		}
 		if len(s.Header.Competitions) == 0 {
+			fmt.Printf("[run] event[%d]: no competitions in summary, skipping\n", idx)
 			continue
 		}
 
@@ -274,10 +298,15 @@ func run() response {
 
 		kickoff, err := parseDate(comp.Date)
 		if err != nil {
+			fmt.Printf("[run] event[%d]: ERROR parsing date %q: %v\n", idx, comp.Date, err)
 			continue
 		}
 
 		home, away := homeAwayOf(comp.Competitors)
+		fmt.Printf("[run] event[%d]: id=%s state=%s kickoff=%s home=%s away=%s sameDay=%v\n",
+			idx, eventID, state, kickoff.UTC().Format(time.RFC3339),
+			home.Team.Abbreviation, away.Team.Abbreviation,
+			sameUTCDay(kickoff, now))
 
 		switch state {
 		case "pre":
@@ -295,18 +324,18 @@ func run() response {
 			}
 
 			if !sameUTCDay(kickoff, now) {
-				// Match is in the future but not today — show as "none" with next info
+				fmt.Printf("[run] event[%d]: pre but not today → returning none+next_match\n", idx)
 				return response{
 					GameState:    "none",
 					SleepSeconds: 43200,
 					NextMatch:    nm,
 				}
 			}
-			// Match is today, count down to kickoff
 			secs := int(time.Until(kickoff).Seconds())
 			if secs < 1 {
 				secs = 1
 			}
+			fmt.Printf("[run] event[%d]: pre today, kickoff in %ds → returning pre\n", idx, secs)
 			return response{
 				GameState:    "pre",
 				SleepSeconds: secs,
@@ -314,6 +343,7 @@ func run() response {
 			}
 
 		case "in":
+			fmt.Printf("[run] event[%d]: in-progress → returning in\n", idx)
 			return response{
 				GameState:    "in",
 				SleepSeconds: 60,
@@ -332,7 +362,7 @@ func run() response {
 
 		case "post":
 			if sameUTCDay(kickoff, now) {
-				// Match finished today — return score and look ahead for next match
+				fmt.Printf("[run] event[%d]: post today → returning post, searching ahead for next match\n", idx)
 				return response{
 					GameState:    "post",
 					SleepSeconds: 43200,
@@ -347,14 +377,17 @@ func run() response {
 						AwayImageURL: away.Team.LogoURL(),
 						MatchClock:   clockStr(comp.Status.DisplayClock),
 					},
-					// Search remaining events for next upcoming match
 					NextMatch: findNextMatch(core.Items, idx+1, now),
 				}
 			}
-			// post but not today — keep scanning forward
+			fmt.Printf("[run] event[%d]: post but not today → continuing scan\n", idx)
 			continue
+
+		default:
+			fmt.Printf("[run] event[%d]: unknown state %q → skipping\n", idx, state)
 		}
 	}
 
+	fmt.Println("[run] Exhausted all events without a match → returning none")
 	return noneResponse()
 }
