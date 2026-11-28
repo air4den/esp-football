@@ -1,23 +1,47 @@
 CONFIG_LV_FONT_MONTSERRAT_12=y
 CONFIG_LV_FONT_DEFAULT_MONTSERRAT_12=y
+CONFIG_LV_FONT_MONTSERRAT_16=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
+CONFIG_LV_FONT_MONTSERRAT_24=y
+CONFIG_LV_USE_LODEPNG=y
+# Avoid a fixed 64 KiB LVGL pool limiting PNG decoding; persistent logos use PSRAM.
+CONFIG_LV_USE_CLIB_MALLOC=y
 
 # Flash size — board has 4MB
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
 
-# Partition table — single app large (1.5MB app + 1.5MB spiffs)
+# Partition table — single 1500 KiB app; remaining flash is unallocated
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 
 # Compiler — optimize for size
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
 # WiFi defaults (override in sdkconfig.defaults.local)
-CONFIG_FOOTBALL_WIFI_SSID="YourNetworkName"
-CONFIG_FOOTBALL_WIFI_PASSWORD="YourPassword"
+CONFIG_FOOTBALL_WIFI_SSID=""
+CONFIG_FOOTBALL_WIFI_PASSWORD=""
 CONFIG_FOOTBALL_LAMBDA_URL="https://your-lambda-url.lambda-url.us-east-2.on.aws/"
 
-# Button GPIO — D5 = GPIO5 on Adafruit ESP32-S3 TFT Feather
-CONFIG_FOOTBALL_BUTTON_GPIO=5
+# Network diagnostic: hotspot, SNTP and verified ESPN HTTPS, no AWS requests
+CONFIG_FOOTBALL_WIFI_DIAGNOSTIC=y
+CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN=n
+CONFIG_FOOTBALL_TEAM_ID=364
+CONFIG_FOOTBALL_ESPN_POLL_SECONDS=30
+
+# Feather ESP32-S3R2: 2 MB Quad PSRAM, bounded ESPN buffers via heap_caps.
+# Ordinary malloc/TLS stays internal; JSON hooks explicitly use PSRAM.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_SPIRAM_TYPE_AUTO=y
+CONFIG_SPIRAM_SPEED_40M=y
+CONFIG_SPIRAM_USE_CAPS_ALLOC=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+
+# Verify ESPN TLS using the ESP-IDF trusted root certificate bundle
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+
+# Native USB Serial/JTAG console on the ESP32-S3 USB connector
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
 # SNTP — use LWIP SNTP built into ESP-IDF
 CONFIG_LWIP_DHCP_GET_NTP_SRV=y

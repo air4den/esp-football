@@ -1,29 +1,55 @@
 menu "ESP Football Config"
 
+    config FOOTBALL_WIFI_DIAGNOSTIC
+        bool "Direct ESPN networking (disable for legacy Lambda)"
+        default y
+        help
+            Use verified ESPN HTTPS, schedules and match polling without AWS.
+            Show Anfield, Classic and Upcoming modes; D2 cycles between them.
+
+    config FOOTBALL_DIAGNOSTIC_SCREEN
+        bool "Show network diagnostic screen instead of match displays"
+        depends on FOOTBALL_WIFI_DIAGNOSTIC
+        default n
+        help
+            Troubleshooting option: connection state, time sync and D2 counter.
+            Normal firmware shows the three match modes. Network logs remain
+            available in either mode; logo downloads are skipped in this view.
+
     config FOOTBALL_WIFI_SSID
         string "WiFi SSID"
-        default "myssid"
+        default ""
         help
             SSID of the WiFi network to connect to.
 
     config FOOTBALL_WIFI_PASSWORD
         string "WiFi Password"
-        default "mypassword"
+        default ""
         help
             Password for the WiFi network. Leave empty for open networks.
+
+    config FOOTBALL_TEAM_ID
+        int "ESPN soccer team ID"
+        range 1 99999999
+        default 364
+        help
+            ESPN team to follow across soccer competitions. Liverpool is 364.
+
+    config FOOTBALL_ESPN_POLL_SECONDS
+        int "ESPN live match poll interval (seconds)"
+        range 10 300
+        default 30
+        help
+            Poll only the selected live event at this interval. Near kickoff use
+            60 seconds. Refresh schedules hourly when a fixture is known, or
+            every four hours if no upcoming fixture is published. Errors and
+            server throttling extend these intervals. No request rate is
+            guaranteed by ESPN. Changing display modes does not send requests.
 
     config FOOTBALL_LAMBDA_URL
         string "Lambda function URL"
         default "https://your-lambda-url.lambda-url.us-east-2.on.aws/"
         help
             Public HTTPS URL of the esp-football Lambda function.
-
-    config FOOTBALL_BUTTON_GPIO
-        int "Button GPIO pin (display mode toggle)"
-        default 5
-        help
-            GPIO number for the display mode toggle button.
-            D5 = GPIO5 on the Adafruit ESP32-S3 TFT Feather.
-            Button should connect GPIO to GND (active-low, internal pull-up enabled).
 
 endmenu

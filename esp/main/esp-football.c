@@ -1,21 +1,23 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/event_groups.h"
 #include "driver/gpio.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lvgl_port.h"
-#include "esp_wifi.h"
-#include "esp_event.h"
 #include "esp_log.h"
-#include "esp_netif.h"
 #include "esp_http_client.h"
 #include "esp_sntp.h"
 #include "nvs_flash.h"
 #include "cJSON.h"
 #include "lvgl.h"
 #include "sdkconfig.h"
+#include "wifi_manager.h"
+#include "network_diagnostic.h"
+#include "football_ui.h"
+#include "espn_client.h"
+#include "esp_timer.h"
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
@@ -29,24 +31,15 @@
 #define PIN_NUM_DC     40
 #define PIN_NUM_RST    41
 #define PIN_NUM_BKLT   45
+#define LCD_DRAW_LINES 20
 
-// ── WiFi config (set in sdkconfig.defaults.local) ─────────────────────────────
-#define WIFI_SSID      CONFIG_FOOTBALL_WIFI_SSID
-#define WIFI_PASS      CONFIG_FOOTBALL_WIFI_PASSWORD
-#define LAMBDA_URL     CONFIG_FOOTBALL_LAMBDA_URL
-#define WIFI_MAX_RETRY 10
-
-// ── Button pin (D5 = GPIO5 by default, override via Kconfig) ─────────────────
-#define BTN_GPIO       CONFIG_FOOTBALL_BUTTON_GPIO
-
-// ── WiFi event group ──────────────────────────────────────────────────────────
-#define WIFI_CONNECTED_BIT BIT0
-#define WIFI_FAIL_BIT      BIT1
-
-static EventGroupHandle_t s_wifi_event_group;
-static int s_retry_num = 0;
+// Legacy polling is disabled in the default Wi-Fi diagnostic build.
+#define LAMBDA_URL CONFIG_FOOTBALL_LAMBDA_URL
+// Built-in D2 wiring on the Adafruit ESP32-S3 Reverse TFT Feather.
+#define BTN_GPIO 2
 static const char *TAG = "esp-football";
 
+#if !CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
 // ── Display mode ──────────────────────────────────────────────────────────────
 typedef enum {
     MODE_COMPACT    = 0,   // logo boxes + score + abbr (original layout)
@@ -56,10 +49,20 @@ typedef enum {
 
 static volatile display_mode_t s_display_mode = MODE_COMPACT;
 
-// Debounce: last press timestamp in ms
-static volatile int64_t s_last_btn_ms = 0;
-#define BTN_DEBOUNCE_MS 300
+#endif
 
+#define BTN_DEBOUNCE_MS 40
+
+#if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
+static unsigned s_button_presses;
+#if CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN
+static lv_obj_t *ui_diag_status;
+static lv_obj_t *ui_diag_detail;
+static lv_obj_t *ui_diag_button;
+#endif
+#endif
+
+#if !CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
 // ── Cached match data (written by poll_task, read by render functions) ────────
 // We protect with the LVGL lock since renders happen inside it.
 typedef struct {
@@ -141,6 +144,8 @@ static void get_local_time_str(char *out, size_t out_len)
     }
 }
 
+#endif
+
 // ── build_ui ──────────────────────────────────────────────────────────────────
 // Creates all LVGL widgets for both modes. Visibility is toggled by show_mode().
 static void build_ui(void)
@@ -151,6 +156,33 @@ static void build_ui(void)
     lv_obj_set_style_bg_color(scr, lv_color_hex(0xFF0000), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
+#if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
+#if CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN
+    lv_obj_t *title = lv_label_create(scr);
+    lv_label_set_text(title, "WI-FI / ESPN TEST");
+    lv_obj_set_style_text_color(title, lv_color_hex(0xffffff), 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
+
+    ui_diag_status = lv_label_create(scr);
+    lv_label_set_text(ui_diag_status, "Starting...");
+    lv_obj_set_style_text_color(ui_diag_status, lv_color_hex(0xffffff), 0);
+    lv_obj_align(ui_diag_status, LV_ALIGN_TOP_MID, 0, 36);
+
+    ui_diag_detail = lv_label_create(scr);
+    lv_obj_set_width(ui_diag_detail, 228);
+    lv_obj_set_style_text_align(ui_diag_detail, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(ui_diag_detail, lv_color_hex(0xffffff), 0);
+    lv_label_set_text(ui_diag_detail, "Waiting for configuration");
+    lv_obj_align(ui_diag_detail, LV_ALIGN_TOP_MID, 0, 60);
+
+    ui_diag_button = lv_label_create(scr);
+    lv_obj_set_style_text_color(ui_diag_button, lv_color_hex(0xffffff), 0);
+    lv_label_set_text(ui_diag_button, "D2 presses: 0");
+    lv_obj_align(ui_diag_button, LV_ALIGN_BOTTOM_MID, 0, -8);
+#else
+    football_ui_create(scr);
+#endif
+#else
     // ── MODE_COMPACT widgets ──────────────────────────────────────────────────
 
     // Home logo box — top-left
@@ -251,8 +283,10 @@ static void build_ui(void)
     lv_obj_add_flag(ui_sb_line1_time,  LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ui_sb_line2_away,  LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ui_sb_line2_clock, LV_OBJ_FLAG_HIDDEN);
+#endif
 }
 
+#if !CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
 // ── show_mode: toggle widget visibility based on current mode ─────────────────
 // Must be called with the LVGL lock held.
 static void show_mode(display_mode_t mode)
@@ -449,112 +483,66 @@ static void update_ui(cJSON *root)
     }
 }
 
-// ── Button ISR ────────────────────────────────────────────────────────────────
-static void IRAM_ATTR btn_isr_handler(void *arg)
-{
-    int64_t now_ms = esp_timer_get_time() / 1000;
-    if ((now_ms - s_last_btn_ms) < BTN_DEBOUNCE_MS) {
-        return; // debounce
-    }
-    s_last_btn_ms = now_ms;
+#endif
 
-    // Cycle through modes
-    display_mode_t next = (display_mode_t)((s_display_mode + 1) % MODE_COUNT);
-    s_display_mode = next;
-}
-
-// ── Button init ───────────────────────────────────────────────────────────────
+// Built-in D2 is active HIGH. Poll/debounce in mode_task, never touch LVGL in an ISR.
 static void btn_init(void)
 {
-    gpio_config_t io_conf = {
+    const gpio_config_t config = {
         .pin_bit_mask = BIT64(BTN_GPIO),
-        .mode         = GPIO_MODE_INPUT,
-        .pull_up_en   = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type    = GPIO_INTR_NEGEDGE,  // active-low button
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+        .intr_type = GPIO_INTR_DISABLE,
     };
-    gpio_config(&io_conf);
-    gpio_install_isr_service(0);
-    gpio_isr_handler_add(BTN_GPIO, btn_isr_handler, NULL);
-    ESP_LOGI(TAG, "Button ISR registered on GPIO%d", BTN_GPIO);
+    ESP_ERROR_CHECK(gpio_config(&config));
+    ESP_LOGI(TAG, "D2 input on GPIO%d (active HIGH)", BTN_GPIO);
 }
 
-// ── WiFi event handler ────────────────────────────────────────────────────────
-static void wifi_event_handler(void *arg, esp_event_base_t event_base,
-                                int32_t event_id, void *event_data)
+#if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC && CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN
+// Called only by the UI/input task, with the LVGL lock held.
+static void render_wifi_diagnostic(void)
 {
-    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
-    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        if (s_retry_num < WIFI_MAX_RETRY) {
-            esp_wifi_connect();
-            s_retry_num++;
-            ESP_LOGW(TAG, "WiFi disconnected, retrying (%d/%d)...", s_retry_num, WIFI_MAX_RETRY);
+    football_wifi_status_t status = football_wifi_status();
+    char detail[100];
+    switch (status.phase) {
+    case FOOTBALL_WIFI_NOT_CONFIGURED:
+        lv_label_set_text(ui_diag_status, "Configure hotspot first");
+        snprintf(detail, sizeof(detail), "Set SSID/password locally\nusing idf.py menuconfig");
+        break;
+    case FOOTBALL_WIFI_CONNECTED: {
+        football_network_status_t network = football_network_diagnostic_status();
+        lv_label_set_text(ui_diag_status, network.title);
+        if (network.passed) {
+            time_t now = time(NULL);
+            struct tm local;
+            localtime_r(&now, &local);
+            char clock[40];
+            strftime(clock, sizeof(clock), "%b %d %H:%M:%S %Z", &local);
+            snprintf(detail, sizeof(detail), "IP: %s\n%s", status.ip, clock);
         } else {
-            xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
-            ESP_LOGE(TAG, "WiFi connection failed after %d retries", WIFI_MAX_RETRY);
+            snprintf(detail, sizeof(detail), "%s", network.detail);
         }
-    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
-        ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
-        ESP_LOGI(TAG, "WiFi connected, IP: " IPSTR, IP2STR(&event->ip_info.ip));
-        s_retry_num = 0;
-        xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+        break;
     }
-}
-
-// ── WiFi init ─────────────────────────────────────────────────────────────────
-static bool wifi_init_sta(void)
-{
-    s_wifi_event_group = xEventGroupCreate();
-
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-
-    esp_event_handler_instance_t instance_any_id;
-    esp_event_handler_instance_t instance_got_ip;
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL, &instance_any_id));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL, &instance_got_ip));
-
-    wifi_config_t wifi_config = {
-        .sta = {
-            .ssid     = WIFI_SSID,
-            .password = WIFI_PASS,
-            // WPA2_PSK covers personal hotspots and GTother.
-            // WIFI_AUTH_OPEN as a fallback is handled automatically by the driver
-            // when password is empty; setting WPA2_PSK here means open networks
-            // with no password must use an empty WIFI_PASS string.
-            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
-            .pmf_cfg = {
-                .capable  = true,
-                .required = false,
-            },
-        },
-    };
-
-    // If no password is configured, allow open networks too
-    if (strlen(WIFI_PASS) == 0) {
-        wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
+    case FOOTBALL_WIFI_RETRYING:
+        lv_label_set_text(ui_diag_status, "Retrying...");
+        snprintf(detail, sizeof(detail), "%s (%d)\nNext attempt in %lu s",
+                 football_wifi_reason_name(status.disconnect_reason), status.disconnect_reason,
+                 (unsigned long)status.retry_seconds);
+        break;
+    default:
+        lv_label_set_text(ui_diag_status, "Connecting...");
+        snprintf(detail, sizeof(detail), "Attempt %lu\nWaiting for hotspot / IP",
+                 (unsigned long)status.attempts);
+        break;
     }
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
-    ESP_ERROR_CHECK(esp_wifi_start());
-
-    ESP_LOGI(TAG, "Connecting to SSID: %s", WIFI_SSID);
-
-    EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
-        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
-        pdFALSE, pdFALSE, portMAX_DELAY);
-
-    return (bits & WIFI_CONNECTED_BIT) != 0;
+    lv_label_set_text(ui_diag_detail, detail);
+    lv_label_set_text_fmt(ui_diag_button, "D2 presses: %u", s_button_presses);
 }
+#endif
 
+#if !CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
 // ── SNTP init ─────────────────────────────────────────────────────────────────
 static void sntp_init_time(void)
 {
@@ -612,47 +600,75 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-// ── Mode check task: watches for button press and re-renders ──────────────────
-// Runs every 100ms. When s_display_mode has changed, re-renders the display.
+#endif
+
+// Input/UI starts before Wi-Fi and stays responsive throughout reconnects.
 static void mode_task(void *pvParameters)
 {
+    int raw_last = gpio_get_level(BTN_GPIO);
+    int stable = raw_last;
+    int64_t changed_at = esp_timer_get_time() / 1000;
+    int64_t last_render = 0;
+#if !CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
     display_mode_t last_mode = s_display_mode;
-    while (1) {
-        display_mode_t current = s_display_mode;
-        if (current != last_mode) {
-            last_mode = current;
-            ESP_LOGI(TAG, "Display mode -> %s",
-                     current == MODE_COMPACT ? "COMPACT" : "SCOREBOARD");
+#endif
+    for (;;) {
+        int64_t now = esp_timer_get_time() / 1000;
+        int raw = gpio_get_level(BTN_GPIO);
+        if (raw != raw_last) {
+            raw_last = raw;
+            changed_at = now;
+        }
+        bool pressed = false;
+        if (raw != stable && now - changed_at >= BTN_DEBOUNCE_MS) {
+            stable = raw;
+            pressed = stable == 1;
+        }
+        if (pressed) {
+#if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
+            ++s_button_presses;
+#else
+            s_display_mode = (display_mode_t)((s_display_mode + 1) % MODE_COUNT);
+#endif
+        }
+        if (pressed || now - last_render >= 200) {
+            last_render = now;
             lvgl_port_lock(0);
-            show_mode(current);
-            if (current == MODE_COMPACT) {
-                render_compact();
-            } else {
+#if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
+#if CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN
+            render_wifi_diagnostic();
+#else
+            if (pressed) ESP_LOGI(TAG, "Display mode: %s", football_ui_next_mode());
+            football_matches_t matches = football_espn_snapshot();
+            football_wifi_status_t wifi = football_wifi_status();
+            football_network_status_t network = football_network_diagnostic_status();
+            football_ui_render(&matches, &wifi, &network);
+#endif
+#else
+            display_mode_t current = s_display_mode;
+            if (current != last_mode) {
+                last_mode = current;
+                show_mode(current);
+                if (current == MODE_COMPACT) render_compact();
+                else render_scoreboard();
+            } else if (current == MODE_SCOREBOARD) {
                 render_scoreboard();
             }
+#endif
             lvgl_port_unlock();
         }
-        // Scoreboard mode: refresh local time every 30s
-        if (current == MODE_SCOREBOARD) {
-            static uint32_t sb_tick = 0;
-            sb_tick++;
-            if (sb_tick >= 300) {  // 300 * 100ms = 30s
-                sb_tick = 0;
-                lvgl_port_lock(0);
-                render_scoreboard();
-                lvgl_port_unlock();
-            }
-        }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 
+#if !CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
 // ── Poll task ─────────────────────────────────────────────────────────────────
 static void poll_task(void *pvParameters)
 {
     static http_buf_t resp;
 
     while (1) {
+        if (!football_wifi_wait_connected(pdMS_TO_TICKS(1000))) continue;
         resp.len = 0;
         memset(resp.buf, 0, sizeof(resp.buf));
 
@@ -738,6 +754,8 @@ static void poll_task(void *pvParameters)
     }
 }
 
+#endif
+
 // ── app_main ──────────────────────────────────────────────────────────────────
 void app_main(void)
 {
@@ -766,7 +784,7 @@ void app_main(void)
         .miso_io_num     = -1,
         .quadwp_io_num   = -1,
         .quadhd_io_num   = -1,
-        .max_transfer_sz = 240 * 135 * sizeof(uint16_t),
+        .max_transfer_sz = 240 * LCD_DRAW_LINES * sizeof(uint16_t),
     };
     ESP_ERROR_CHECK(spi_bus_initialize(LCD_HOST, &buscfg, SPI_DMA_CH_AUTO));
 
@@ -787,7 +805,7 @@ void app_main(void)
     esp_lcd_panel_handle_t panel_handle = NULL;
     esp_lcd_panel_dev_config_t panel_config = {
         .reset_gpio_num = PIN_NUM_RST,
-        .rgb_ele_order  = LCD_RGB_ELEMENT_ORDER_BGR,
+        .rgb_ele_order  = LCD_RGB_ELEMENT_ORDER_RGB,
         .bits_per_pixel = 16,
     };
     ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(io_handle, &panel_config, &panel_handle));
@@ -805,13 +823,17 @@ void app_main(void)
         .io_handle      = io_handle,
         .panel_handle   = panel_handle,
         .control_handle = NULL,
-        .buffer_size    = 240 * 135,
+        // Render strips, as in ESP-IDF's SPI LCD example. Two full-screen
+        // buffers consumed 129,600 bytes; leave room for TLS certificate checks.
+        .buffer_size    = 240 * LCD_DRAW_LINES,
         .double_buffer  = true,
         .trans_size     = 0,
         .hres           = 240,
         .vres           = 135,
         .rotation       = { .swap_xy = true, .mirror_x = false, .mirror_y = true },
         .color_format   = LV_COLOR_FORMAT_RGB565,
+        // ST7789 receives each RGB565 pixel most significant byte first.
+        .flags.swap_bytes = true,
     };
     lv_display_t *disp = lvgl_port_add_disp(&disp_cfg);
     (void)disp;
@@ -824,23 +846,27 @@ void app_main(void)
     // 9. Button
     btn_init();
 
-    // 10. Connect to WiFi
-    bool connected = wifi_init_sta();
-    if (!connected) {
-        ESP_LOGE(TAG, "WiFi failed — poll task will not start");
-        lvgl_port_lock(0);
-        lv_label_set_text(ui_center_main, "WiFi Failed");
-        lv_label_set_text(ui_center_sub,  "Check config");
-        lvgl_port_unlock();
-        while (1) { vTaskDelay(pdMS_TO_TICKS(1000)); }
+    // Start input/UI before connecting so offline startup remains usable.
+    if (xTaskCreate(mode_task, "mode_task", 6144, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Cannot start UI/input task");
+        abort();
     }
+    ESP_ERROR_CHECK(football_wifi_start());
 
-    // 11. SNTP time sync
+#if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
+    ESP_LOGI(TAG, "Network diagnostic: SNTP and verified ESPN HTTPS; Lambda disabled");
+    ESP_ERROR_CHECK(football_network_diagnostic_start());
+#else
+    // Retain legacy behavior as an opt-in while direct ESPN support is developed.
+    while (!football_wifi_wait_connected(pdMS_TO_TICKS(1000))) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     sntp_init_time();
-
-    // 12. Start tasks
-    xTaskCreate(poll_task, "poll_task",  8192, NULL, 5, NULL);
-    xTaskCreate(mode_task, "mode_task",  2048, NULL, 4, NULL);
+    if (xTaskCreate(poll_task, "poll_task", 8192, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Cannot start legacy polling task");
+        abort();
+    }
+#endif
 
     // Keep app_main alive
     while (1) {

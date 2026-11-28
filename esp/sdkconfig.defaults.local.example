@@ -1,0 +1,5 @@
+# Copy to sdkconfig.defaults.local and edit locally. Never commit real credentials.
+# If sdkconfig already exists, use idf.py menuconfig to update credentials instead.
+CONFIG_FOOTBALL_WIFI_SSID="YourHotspotName"
+CONFIG_FOOTBALL_WIFI_PASSWORD="YourHotspotPassword"
+CONFIG_FOOTBALL_WIFI_DIAGNOSTIC=y
