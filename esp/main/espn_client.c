@@ -28,6 +28,7 @@ static bool s_have_snapshot;
 static int64_t s_schedule_due;
 static int64_t s_not_before;
 static unsigned s_failures;
+static uint32_t s_responses;
 static size_t s_json_used, s_json_peak;
 
 football_matches_t football_espn_snapshot(void)
@@ -36,6 +37,14 @@ football_matches_t football_espn_snapshot(void)
     football_matches_t snapshot = s_matches;
     portEXIT_CRITICAL(&s_lock);
     return snapshot;
+}
+
+uint32_t football_espn_response_count(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    uint32_t count = s_responses;
+    portEXIT_CRITICAL(&s_lock);
+    return count;
 }
 
 static void store(const football_matches_t *matches)
@@ -145,6 +154,11 @@ static esp_err_t fetch_json(const char *url, size_t limit, response_t *response,
         s_json_peak = 0;
         *json = cJSON_ParseWithLengthOpts(response->body, response->length + 1, NULL, true);
         if (!*json) error = ESP_FAIL;
+        else {
+            portENTER_CRITICAL(&s_lock);
+            ++s_responses;
+            portEXIT_CRITICAL(&s_lock);
+        }
         ESP_LOGI(TAG, "JSON peak=%u / %u bytes", (unsigned)s_json_peak, JSON_BUDGET);
     }
     ESP_LOGI(TAG, "HTTP %d, body=%u / %u bytes, result=%s%s",

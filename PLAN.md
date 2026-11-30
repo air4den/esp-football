@@ -388,8 +388,8 @@ Current progress:
 - [ ] User verifies physical layout, downloaded logos, D2 order/holds/rapid presses,
   three-second overlay timing and cached-data/offline behavior on the Feather.
 
-The optional diagnostic-only view remains available in menuconfig. Lambda source
-and legacy polling path remain intact. Remaining work is hardware feedback and
+The D0 connection screen provides network status during normal use. Lambda
+source and the legacy polling path remain intact. Remaining work is hardware feedback and
 live-transition/error-recovery validation, followed by any layout refinements.
 
 Official references for implementation: ESP-IDF

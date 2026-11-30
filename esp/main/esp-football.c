@@ -33,7 +33,7 @@
 #define PIN_NUM_BKLT   45
 #define LCD_DRAW_LINES 20
 
-// Legacy polling is disabled in the default Wi-Fi diagnostic build.
+// Legacy polling is disabled in the direct ESPN build.
 #define LAMBDA_URL CONFIG_FOOTBALL_LAMBDA_URL
 // Built-in D2 wiring on the Adafruit ESP32-S3 Reverse TFT Feather.
 #define BTN_GPIO 2
@@ -52,15 +52,6 @@ static volatile display_mode_t s_display_mode = MODE_COMPACT;
 #endif
 
 #define BTN_DEBOUNCE_MS 40
-
-#if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
-static unsigned s_button_presses;
-#if CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN
-static lv_obj_t *ui_diag_status;
-static lv_obj_t *ui_diag_detail;
-static lv_obj_t *ui_diag_button;
-#endif
-#endif
 
 #if !CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
 // ── Cached match data (written by poll_task, read by render functions) ────────
@@ -157,31 +148,7 @@ static void build_ui(void)
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
 #if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
-#if CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN
-    lv_obj_t *title = lv_label_create(scr);
-    lv_label_set_text(title, "WI-FI / ESPN TEST");
-    lv_obj_set_style_text_color(title, lv_color_hex(0xffffff), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
-
-    ui_diag_status = lv_label_create(scr);
-    lv_label_set_text(ui_diag_status, "Starting...");
-    lv_obj_set_style_text_color(ui_diag_status, lv_color_hex(0xffffff), 0);
-    lv_obj_align(ui_diag_status, LV_ALIGN_TOP_MID, 0, 36);
-
-    ui_diag_detail = lv_label_create(scr);
-    lv_obj_set_width(ui_diag_detail, 228);
-    lv_obj_set_style_text_align(ui_diag_detail, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(ui_diag_detail, lv_color_hex(0xffffff), 0);
-    lv_label_set_text(ui_diag_detail, "Waiting for configuration");
-    lv_obj_align(ui_diag_detail, LV_ALIGN_TOP_MID, 0, 60);
-
-    ui_diag_button = lv_label_create(scr);
-    lv_obj_set_style_text_color(ui_diag_button, lv_color_hex(0xffffff), 0);
-    lv_label_set_text(ui_diag_button, "D2 presses: 0");
-    lv_obj_align(ui_diag_button, LV_ALIGN_BOTTOM_MID, 0, -8);
-#else
     football_ui_create(scr);
-#endif
 #else
     // ── MODE_COMPACT widgets ──────────────────────────────────────────────────
 
@@ -496,51 +463,16 @@ static void btn_init(void)
         .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&config));
+    const gpio_config_t info_config = {
+        .pin_bit_mask = BIT64(0),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&info_config));
     ESP_LOGI(TAG, "D2 input on GPIO%d (active HIGH)", BTN_GPIO);
 }
-
-#if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC && CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN
-// Called only by the UI/input task, with the LVGL lock held.
-static void render_wifi_diagnostic(void)
-{
-    football_wifi_status_t status = football_wifi_status();
-    char detail[100];
-    switch (status.phase) {
-    case FOOTBALL_WIFI_NOT_CONFIGURED:
-        lv_label_set_text(ui_diag_status, "Configure hotspot first");
-        snprintf(detail, sizeof(detail), "Set SSID/password locally\nusing idf.py menuconfig");
-        break;
-    case FOOTBALL_WIFI_CONNECTED: {
-        football_network_status_t network = football_network_diagnostic_status();
-        lv_label_set_text(ui_diag_status, network.title);
-        if (network.passed) {
-            time_t now = time(NULL);
-            struct tm local;
-            localtime_r(&now, &local);
-            char clock[40];
-            strftime(clock, sizeof(clock), "%b %d %H:%M:%S %Z", &local);
-            snprintf(detail, sizeof(detail), "IP: %s\n%s", status.ip, clock);
-        } else {
-            snprintf(detail, sizeof(detail), "%s", network.detail);
-        }
-        break;
-    }
-    case FOOTBALL_WIFI_RETRYING:
-        lv_label_set_text(ui_diag_status, "Retrying...");
-        snprintf(detail, sizeof(detail), "%s (%d)\nNext attempt in %lu s",
-                 football_wifi_reason_name(status.disconnect_reason), status.disconnect_reason,
-                 (unsigned long)status.retry_seconds);
-        break;
-    default:
-        lv_label_set_text(ui_diag_status, "Connecting...");
-        snprintf(detail, sizeof(detail), "Attempt %lu\nWaiting for hotspot / IP",
-                 (unsigned long)status.attempts);
-        break;
-    }
-    lv_label_set_text(ui_diag_detail, detail);
-    lv_label_set_text_fmt(ui_diag_button, "D2 presses: %u", s_button_presses);
-}
-#endif
 
 #if !CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
 // ── SNTP init ─────────────────────────────────────────────────────────────────
@@ -609,6 +541,11 @@ static void mode_task(void *pvParameters)
     int stable = raw_last;
     int64_t changed_at = esp_timer_get_time() / 1000;
     int64_t last_render = 0;
+#if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
+    uint32_t last_response = football_espn_response_count();
+    int info_raw_last = gpio_get_level(0), info_stable = info_raw_last;
+    int64_t info_changed_at = changed_at;
+#endif
 #if !CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
     display_mode_t last_mode = s_display_mode;
 #endif
@@ -624,26 +561,41 @@ static void mode_task(void *pvParameters)
             stable = raw;
             pressed = stable == 1;
         }
-        if (pressed) {
 #if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
-            ++s_button_presses;
-#else
-            s_display_mode = (display_mode_t)((s_display_mode + 1) % MODE_COUNT);
-#endif
+        int info_raw = gpio_get_level(0);
+        if (info_raw != info_raw_last) {
+            info_raw_last = info_raw;
+            info_changed_at = now;
         }
-        if (pressed || now - last_render >= 200) {
+        bool info_pressed = false;
+        if (info_raw != info_stable && now - info_changed_at >= BTN_DEBOUNCE_MS) {
+            info_stable = info_raw;
+            info_pressed = info_stable == 0;
+        }
+        uint32_t response = football_espn_response_count();
+        bool response_received = response != last_response;
+        last_response = response;
+#else
+        if (pressed) {
+            s_display_mode = (display_mode_t)((s_display_mode + 1) % MODE_COUNT);
+        }
+        bool response_received = false;
+        bool info_pressed = false;
+#endif
+        if (pressed || info_pressed || response_received || now - last_render >= 200) {
             last_render = now;
             lvgl_port_lock(0);
 #if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
-#if CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN
-            render_wifi_diagnostic();
-#else
-            if (pressed) ESP_LOGI(TAG, "Display mode: %s", football_ui_next_mode());
             football_matches_t matches = football_espn_snapshot();
+            if (pressed) {
+                const char *mode = football_ui_next_mode(&matches);
+                if (mode) ESP_LOGI(TAG, "Display mode: %s", mode);
+            }
+            if (info_pressed) football_ui_toggle_info();
             football_wifi_status_t wifi = football_wifi_status();
             football_network_status_t network = football_network_diagnostic_status();
             football_ui_render(&matches, &wifi, &network);
-#endif
+            if (response_received) football_ui_flash_response();
 #else
             display_mode_t current = s_display_mode;
             if (current != last_mode) {
@@ -854,7 +806,7 @@ void app_main(void)
     ESP_ERROR_CHECK(football_wifi_start());
 
 #if CONFIG_FOOTBALL_WIFI_DIAGNOSTIC
-    ESP_LOGI(TAG, "Network diagnostic: SNTP and verified ESPN HTTPS; Lambda disabled");
+    ESP_LOGI(TAG, "Starting time sync and direct ESPN polling");
     ESP_ERROR_CHECK(football_network_diagnostic_start());
 #else
     // Retain legacy behavior as an opt-in while direct ESPN support is developed.

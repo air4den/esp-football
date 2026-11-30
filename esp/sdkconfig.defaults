@@ -24,7 +24,6 @@ CONFIG_FOOTBALL_LAMBDA_URL="https://your-lambda-url.lambda-url.us-east-2.on.aws/
 
 # Network diagnostic: hotspot, SNTP and verified ESPN HTTPS, no AWS requests
 CONFIG_FOOTBALL_WIFI_DIAGNOSTIC=y
-CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN=n
 CONFIG_FOOTBALL_TEAM_ID=364
 CONFIG_FOOTBALL_ESPN_POLL_SECONDS=30
 

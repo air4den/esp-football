@@ -197,17 +197,18 @@ static void diagnostic_task(void *arg)
                 publish("Updating ESPN matches...", "Schedules / match data", false);
                 esp_err_t error = football_espn_refresh(reconnect, detail, sizeof(detail), &wait_seconds);
                 publish(error == ESP_OK ? "ESPN match data OK" : "ESPN refresh failed", detail, error == ESP_OK);
-#if !CONFIG_FOOTBALL_DIAGNOSTIC_SCREEN
                 if (error == ESP_OK) {
                     football_matches_t matches = football_espn_snapshot();
                     football_logos_refresh(&matches);
                 }
-#endif
                 reconnect = false;
             }
         }
         // One worker owns probe, schedules and event polling. Reconnection
         // refreshes discovery, while the client preserves server cooldowns.
+        portENTER_CRITICAL(&s_lock);
+        s_status.next_poll_us = esp_timer_get_time() + (int64_t)wait_seconds * 1000000;
+        portEXIT_CRITICAL(&s_lock);
         for (uint32_t i = 0; i < wait_seconds; ++i) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             if (football_wifi_status().phase != FOOTBALL_WIFI_CONNECTED) {

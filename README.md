@@ -9,10 +9,10 @@ user testing with ESP-IDF v6.1.1. The three screens, mode overlay and logo cache
 build successfully and have been rendered locally; board testing is next.
 See [PLAN.md](PLAN.md).
 
-## First milestone: install, build and flash
+## Build, flash and use the serial monitor
 
 The user runs all installation, flash and serial-monitor commands and shares
-feedback. No AWS credentials or Lambda URL are needed for the diagnostic build.
+feedback. No AWS credentials or Lambda URL are needed for direct ESPN networking.
 
 ESP-IDF v6.1.1 is installed using Espressif Installation Manager. In each new
 terminal, activate it with:
@@ -25,33 +25,45 @@ idf.py --version
 This should report `ESP-IDF v6.1.1`. Use the Python environment provided by that
 activation script; there is no need to install Python 3.12 or a second SDK.
 
-Configure the project:
+### Configure the firmware with menuconfig
+
+From the repository's `esp/` directory, run `idf.py set-target esp32s3` once
+during first-time setup, before entering credentials. Running it again resets
+the existing project configuration.
+
+To enter or change settings, open the menu with ESP-IDF active in your terminal.
 
 ```sh
 cd ~/Documents/Projects/esp-football/esp
-idf.py set-target esp32s3
 idf.py menuconfig
 ```
 
-In **ESP Football Config**, enter the hotspot's exact SSID and password; leave
-**Direct ESPN networking** enabled and **Show network diagnostic screen instead of
-match displays** disabled. D2 is hardcoded to GPIO2. Save and exit. Enter credentials
-locally, not in chat. `sdkconfig` is ignored by Git. Alternatively, before the first
-configuration, copy `sdkconfig.defaults.local.example` to `sdkconfig.defaults.local`
-and edit it locally. Existing `sdkconfig` values override defaults: use menuconfig
-to change them. `set-target` resets existing project configuration, so run it before
-entering credentials, not every time you build.
+Select **ESP Football Config** with the arrow keys and press **Enter**. Use
+**Space** to toggle a checkbox or **Enter** to edit a text or numeric value.
 
-**ESP Football Config** also contains **ESPN soccer team ID** (364 for Liverpool)
-and **ESPN live match poll interval (seconds)** (default 30, range 10–300).
-The interval applies only while a match is live. No extra requests are sent for
-D2 presses. Existing hotspot configuration is preserved when changing these values.
+| Menu option | Default | What to enter or change |
+|---|---|---|
+| WiFi SSID | Empty | Enter the exact network or hotspot name. |
+| WiFi Password | Empty | Enter the network password. Leave empty for an open network. |
+| Direct ESPN networking (disable for legacy Lambda) | On | Keep enabled to fetch matches directly from ESPN. Disable to use the legacy Lambda endpoint. |
+| ESPN soccer team ID | 364 (Liverpool) | Enter the ESPN ID for the team to follow, from 1 to 99999999. |
+| ESPN live match poll interval (seconds) | 30 | Choose 10–300 seconds between updates during a live match. Changing display modes with D2 does not trigger a request. |
+| Lambda function URL | Placeholder URL | For legacy Lambda mode, enter your deployed function's public HTTPS URL. |
+
+Save and exit. Changes are stored in the Git-ignored `esp/sdkconfig`. To apply
+them to the board, rebuild and flash as described below. To change a setting
+later, reopen `idf.py menuconfig` in `esp/`. Other saved settings, including
+hotspot credentials, are preserved.
+
+Before first-time setup, you can optionally copy `sdkconfig.defaults.local.example`
+to `sdkconfig.defaults.local` in `esp/` and enter credentials locally. Existing
+`sdkconfig` values take precedence over these defaults. D2 is fixed at GPIO2.
 
 PSRAM defaults match the Feather's 2 MB Quad PSRAM at 40 MHz. For an existing
 configuration, check **Component config → ESP PSRAM → Support for external,
 SPI-connected RAM** is enabled, with Quad mode and the heap_caps allocator access
 method. Boot should report `Found 2MB PSRAM device` and `SPI SRAM memory test OK`.
-If PSRAM is unavailable, the diagnostic stays usable and reports the problem.
+If PSRAM is unavailable, the D0 connection screen reports the problem.
 
 On the iPhone, enable **Personal Hotspot → Allow Others to Join** and **Maximize
 Compatibility** where available; keep the hotspot settings open for initial
@@ -71,6 +83,11 @@ idf.py -p PORT flash monitor
 
 Flashing writes the firmware to the board and replaces its currently installed
 application. The command also starts serial logs; exit the monitor with **Ctrl+]**.
+
+To flash without opening the monitor, run `idf.py -p PORT flash`. To reconnect
+to the serial logs later without reflashing, run `idf.py -p PORT monitor` from
+the same `esp/` directory with ESP-IDF active.
+
 If the board does not connect, hold **D0/BOOT**, tap **RESET**, then release D0.
 List ports again and retry with the current port. Do not erase the whole flash
 as a routine troubleshooting step. See the official
@@ -84,20 +101,21 @@ The normal display starts with a loading message, then shows match data:
 | Classic | Current/recent home and away logos/abbreviations, scoreline, original kickoff date and 24-hour Eastern time |
 | Upcoming | Same matchup layout for the next scheduled fixture |
 
-D2 cycles Anfield → Classic → Upcoming. Each press shows the mode name for three
+D2 cycles Anfield → Classic → Upcoming. Each press shows the mode name for two
 seconds in a red card with a white border and a single-color hard pixel shadow. Another press
-advances immediately and restarts the three-second timer. Holding D2 advances
+advances immediately and restarts the two-second timer. Holding D2 advances
 only once; changing modes does not request data. LIVE/FT, OFFLINE and STALE DATA
 labels distinguish cached results from current updates. Missing matches and TBD
 kickoff times have explicit states.
+
+Press D0 to toggle the connection information screen. It shows the next ESPN
+poll, last successful update, ESPN and Wi-Fi status, and whether match data is
+current. Times use Eastern time. D0 still enters the bootloader when held during reset.
 
 The ST7789 uses RGB element order and byte-swapped RGB565 SPI transfers. Font
 sources, licensing notes and regeneration instructions are in `esp/main/fonts/`.
 The latest color, font, alignment and Classic scoreline changes have been checked
 in local LVGL previews; the user handles firmware builds, flashing and board checks.
-
-The optional diagnostic screen restores connection status, IP/Eastern clock and
-the D2 counter. Network and match logs remain available in normal display mode.
 
 The `network-check` serial logs report synchronized time, available internal RAM,
 certificate verification, HTTP status, received byte count and JSON validation.
@@ -148,7 +166,7 @@ outside the LVGL lock on the existing network worker. Eviction detaches images
 under the LVGL lock before freeing their pixels.
 
 Display board checks: verify row/clock alignment in Anfield, correct home/away
-logos and kickoff times in Classic/Upcoming, three-second overlays, rapid D2
+logos and kickoff times in Classic/Upcoming, two-second overlays, rapid D2
 presses and holds, and offline switching with cached data. Serial `logos` messages
 report successful caching or fallback errors; `Display mode` reports the selection.
 
@@ -220,7 +238,7 @@ Builds, zips, deploys, and cleans up in one step. Requires the AWS CLI to be con
 
 ### GitHub Action
 
-Pushing to `main` automatically builds and deploys the Lambda function via `.github/workflows/deploy.yml`.
+The Lambda deployment workflow is disabled and retained at `.github/workflows/deploy.yml.disabled` for reference. Pushing to `main` does not deploy it.
 
 This requires two repository secrets to be set in GitHub:
 

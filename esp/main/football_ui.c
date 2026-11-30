@@ -3,8 +3,11 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 #include "logo_cache.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
 
 #define RED 0xEF1C24
 #define WHITE 0xFFFFFF
@@ -22,8 +25,14 @@ static lv_obj_t *s_names_labels[2], *s_scores[2], *s_wall_clock, *s_match_clock;
 static lv_obj_t *s_logos[2], *s_logo_fallback[2], *s_abbreviations[2];
 static lv_obj_t *s_date, *s_kickoff, *s_zone, *s_heading, *s_scoreline;
 static lv_obj_t *s_empty, *s_footer;
+static lv_obj_t *s_loading, *s_loading_subtitle;
+static bool s_loading_active = true;
 static lv_obj_t *s_popup, *s_popup_label;
 static lv_timer_t *s_popup_timer;
+static lv_obj_t *s_response_dot;
+static lv_timer_t *s_response_timer;
+static lv_obj_t *s_info, *s_info_values[5];
+static bool s_info_visible;
 
 static lv_obj_t *label(lv_obj_t *parent, int x, int y, int width, const lv_font_t *font, lv_text_align_t align)
 {
@@ -84,9 +93,31 @@ static void hide_popup(lv_timer_t *timer)
     lv_timer_pause(timer);
 }
 
+static void hide_response_dot(lv_timer_t *timer)
+{
+    visible(s_response_dot, false);
+    lv_timer_pause(timer);
+}
+
+void football_ui_flash_response(void)
+{
+    visible(s_response_dot, true);
+    lv_obj_move_foreground(s_response_dot);
+    lv_timer_reset(s_response_timer);
+    lv_timer_resume(s_response_timer);
+}
+
+void football_ui_toggle_info(void)
+{
+    s_info_visible = !s_info_visible;
+    visible(s_info, s_info_visible);
+    if (s_info_visible) lv_obj_move_foreground(s_info);
+}
+
 void football_ui_create(lv_obj_t *screen)
 {
     s_mode = ANFIELD;
+    s_loading_active = true;
     lv_obj_set_style_bg_color(screen, lv_color_hex(RED), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
@@ -120,6 +151,14 @@ void football_ui_create(lv_obj_t *screen)
     s_footer = label(screen, 10, 119, 220, &lv_font_montserrat_12, LV_TEXT_ALIGN_CENTER);
     lv_obj_set_style_text_opa(s_footer, LV_OPA_80, 0);
 
+    // Loading is independent of the selected match view, including its styling.
+    s_loading = panel(screen, 0, 0, 240, 135, RED);
+    lv_obj_t *loading_title = label(s_loading, 10, 51, 220, &lv_font_montserrat_16, LV_TEXT_ALIGN_CENTER);
+    text(loading_title, "LOADING MATCH DATA...");
+    s_loading_subtitle = label(s_loading, 10, 101 - lv_font_montserrat_12.line_height / 2,
+                               220, &lv_font_montserrat_12, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_style_text_opa(s_loading_subtitle, LV_OPA_80, 0);
+
     // One hard-edged shadow color behind the white-bordered red card.
     s_popup = lv_obj_create(screen);
     lv_obj_remove_style_all(s_popup);
@@ -133,13 +172,29 @@ void football_ui_create(lv_obj_t *screen)
     s_popup_label = label(card, 0, 0, 120, &lv_font_montserrat_20, LV_TEXT_ALIGN_CENTER);
     lv_obj_center(s_popup_label);
     visible(s_popup, false);
-    s_popup_timer = lv_timer_create(hide_popup, 3000, NULL);
+    s_popup_timer = lv_timer_create(hide_popup, 2000, NULL);
     lv_timer_pause(s_popup_timer);
+    s_response_dot = panel(screen, 229, 3, 7, 7, WHITE);
+    lv_obj_set_style_radius(s_response_dot, LV_RADIUS_CIRCLE, 0);
+    visible(s_response_dot, false);
+    s_response_timer = lv_timer_create(hide_response_dot, 500, NULL);
+    lv_timer_pause(s_response_timer);
+    s_info = panel(screen, 0, 0, 240, 135, RED);
+    lv_obj_t *title = label(s_info, 0, 3, 240, &football_arial_narrow_bold_16, LV_TEXT_ALIGN_CENTER);
+    text(title, "CONNECTION INFO");
+    const char *captions[] = {"Next Poll", "Lass Succ. Poll", "ESPN", "Wi-Fi", "Data"};
+    for (unsigned i = 0; i < 5; ++i) {
+        lv_obj_t *caption = label(s_info, 7, 25 + i * 21, 99, &football_arial_narrow_bold_16, LV_TEXT_ALIGN_LEFT);
+        text(caption, captions[i]);
+        s_info_values[i] = label(s_info, 110, 25 + i * 21, 125, &football_arial_narrow_bold_16, LV_TEXT_ALIGN_LEFT);
+    }
+    visible(s_info, false);
     visible(s_matchup, false);
 }
 
-const char *football_ui_next_mode(void)
+const char *football_ui_next_mode(const football_matches_t *matches)
 {
+    if (s_loading_active || s_info_visible || !matches->updated_at) return NULL;
     s_mode = (football_view_t)((s_mode + 1) % MODE_COUNT);
     text(s_popup_label, s_mode == ANFIELD ? "ANFIELD" : s_names[s_mode]);
     visible(s_popup, true);
@@ -252,6 +307,89 @@ void football_ui_render(const football_matches_t *matches,
                         const football_wifi_status_t *wifi,
                         const football_network_status_t *network)
 {
+    if (s_info_visible) {
+        lv_obj_move_foreground(s_info);
+        char value[48];
+        bool connected = wifi->phase == FOOTBALL_WIFI_CONNECTED;
+        struct timeval wall_now;
+        gettimeofday(&wall_now, NULL);
+        int64_t remaining = network->next_poll_us - esp_timer_get_time();
+        if (!connected) snprintf(value, sizeof(value), "Waiting for Wi-Fi");
+        else if (!strcmp(network->title, "Synchronizing time...") ||
+                 !strcmp(network->title, "Time sync failed")) snprintf(value, sizeof(value), "Waiting for time");
+        else if (!strcmp(network->title, "ESPN needs PSRAM")) snprintf(value, sizeof(value), "Unavailable");
+        else if (!network->next_poll_us) snprintf(value, sizeof(value), "Preparing...");
+        else if (remaining <= 0) snprintf(value, sizeof(value), "Due / fetching");
+        else {
+            unsigned seconds = (unsigned)((remaining + 999999) / 1000000);
+            time_t now = wall_now.tv_sec;
+            struct tm local;
+            localtime_r(&now, &local);
+            if (local.tm_year < 120) snprintf(value, sizeof(value), "Waiting for time");
+            else {
+                // Combine the fractional wall-clock second with the monotonic
+                // deadline before rounding; rounding each separately makes the
+                // displayed clock alternate by a second between refreshes.
+                int64_t next_us = (int64_t)wall_now.tv_sec * 1000000 + wall_now.tv_usec + remaining;
+                time_t next = (time_t)((next_us + 999999) / 1000000);
+                localtime_r(&next, &local);
+                char clock[12];
+                strftime(clock, sizeof(clock), "%H:%M:%S", &local);
+                if (seconds >= 3600)
+                    snprintf(value, sizeof(value), "%s (%uh %02um)", clock, seconds / 3600, (seconds / 60) % 60);
+                else snprintf(value, sizeof(value), "%s (%um %02us)", clock, seconds / 60, seconds % 60);
+            }
+        }
+        text(s_info_values[0], value);
+        if (matches->updated_at) {
+            struct tm local;
+            localtime_r(&matches->updated_at, &local);
+            strftime(value, sizeof(value), "%H:%M:%S", &local);
+        } else snprintf(value, sizeof(value), "None yet");
+        text(s_info_values[1], value);
+        const char *espn = !connected ? "Waiting for Wi-Fi" :
+            !strcmp(network->title, "Updating ESPN matches...") ||
+            !strcmp(network->title, "Checking ESPN HTTPS...") ? "Fetching..." :
+            network->passed ? "OK" :
+            !strcmp(network->title, "ESPN refresh failed") ? "Refresh failed" :
+            !strcmp(network->title, "ESPN check failed") ? "Check failed" : network->title;
+        if (connected && !network->passed && !strncmp(network->detail, "HTTP ", 5)) {
+            int status = 0;
+            if (sscanf(network->detail, "HTTP %d", &status) == 1 && status > 0) {
+                snprintf(value, sizeof(value), "HTTP %d%s", status,
+                         status == 429 ? " rate limited" : status == 403 ? " denied" : " error");
+                espn = value;
+            }
+        }
+        text(s_info_values[2], espn);
+        wifi_ap_record_t ap;
+        if (connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
+            snprintf(value, sizeof(value), "Connected %d dBm", ap.rssi);
+        else snprintf(value, sizeof(value), "%s", connected ? "Connected" : "Disconnected");
+        text(s_info_values[3], value);
+        text(s_info_values[4], !matches->updated_at ? "Waiting for data" :
+             (!connected || matches->stale) ? "Stale" : "Current");
+    }
+    bool loading = !matches->updated_at;
+    s_loading_active = loading;
+    visible(s_loading, loading);
+    if (loading) {
+        visible(s_anfield, false);
+        visible(s_matchup, false);
+        visible(s_empty, false);
+        visible(s_footer, false);
+        char subtitle[100];
+        if (wifi->phase == FOOTBALL_WIFI_NOT_CONFIGURED)
+            snprintf(subtitle, sizeof(subtitle), "Set Wi-Fi in menuconfig");
+        else if (wifi->phase != FOOTBALL_WIFI_CONNECTED)
+            snprintf(subtitle, sizeof(subtitle), "Connecting to Wi-Fi...");
+        else if (matches->stale) snprintf(subtitle, sizeof(subtitle), "STALE DATA");
+        else snprintf(subtitle, sizeof(subtitle), "%s", network->title);
+        for (char *p = subtitle; *p; ++p) *p = (char)toupper((unsigned char)*p);
+        text(s_loading_subtitle, subtitle);
+        return;
+    }
+    visible(s_footer, true);
     const football_match_t *match = s_mode == UPCOMING ? &matches->next : &matches->current;
     visible(s_anfield, match->valid && s_mode == ANFIELD);
     visible(s_matchup, match->valid && s_mode != ANFIELD);
@@ -260,31 +398,25 @@ void football_ui_render(const football_matches_t *matches,
         if (s_mode == ANFIELD) anfield(match);
         else matchup(match);
     } else {
-        text(s_empty, !matches->updated_at ? (s_mode == ANFIELD ? "LOADING MATCH DATA..." : "Loading match data...") :
-             s_mode == UPCOMING ? "No upcoming fixture" :
+        text(s_empty, s_mode == UPCOMING ? "No upcoming fixture" :
              s_mode == ANFIELD ? "NO RECENT MATCH FOUND" : "No recent match found");
     }
     char footer[100];
     const char *status = match->valid ? (s_mode == UPCOMING ? "UPCOMING" : match_status(match)) : "";
     if (wifi->phase == FOOTBALL_WIFI_NOT_CONFIGURED) snprintf(footer, sizeof(footer), "Set Wi-Fi in menuconfig");
     else if (wifi->phase != FOOTBALL_WIFI_CONNECTED) {
-        snprintf(footer, sizeof(footer), "%s%s%s", matches->updated_at ? "OFFLINE" : "Connecting to Wi-Fi...",
+        snprintf(footer, sizeof(footer), "%s%s%s", "OFFLINE",
                  *status ? " | " : "", status);
     } else if (matches->stale) snprintf(footer, sizeof(footer), "STALE DATA%s%s", *status ? " | " : "", status);
-    else if (!matches->updated_at) snprintf(footer, sizeof(footer), "%s", network->title);
     else snprintf(footer, sizeof(footer), "%s", status);
     if (s_mode == ANFIELD) {
         for (char *p = footer; *p; ++p) *p = (char)toupper((unsigned char)*p);
     }
-    // Center the loading subtitle halfway between the screen center and bottom.
-    lv_obj_set_y(s_footer, !matches->updated_at
-        ? 101 - lv_font_montserrat_12.line_height / 2 : 119);
     text(s_footer, footer);
 }
 
 void football_ui_detach_logo(const lv_image_dsc_t *image)
 {
-    if (!s_logos[0]) return; // Optional diagnostic-only screen has no images.
     for (unsigned side = 0; side < 2; ++side) {
         if (lv_image_get_src(s_logos[side]) == image) {
             visible(s_logos[side], false);

@@ -8,3 +8,4 @@
 esp_err_t football_espn_init(void);
 esp_err_t football_espn_refresh(bool reconnect, char *detail, size_t size, uint32_t *wait_seconds);
 football_matches_t football_espn_snapshot(void);
+uint32_t football_espn_response_count(void);

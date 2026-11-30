@@ -7,15 +7,6 @@ menu "ESP Football Config"
             Use verified ESPN HTTPS, schedules and match polling without AWS.
             Show Anfield, Classic and Upcoming modes; D2 cycles between them.
 
-    config FOOTBALL_DIAGNOSTIC_SCREEN
-        bool "Show network diagnostic screen instead of match displays"
-        depends on FOOTBALL_WIFI_DIAGNOSTIC
-        default n
-        help
-            Troubleshooting option: connection state, time sync and D2 counter.
-            Normal firmware shows the three match modes. Network logs remain
-            available in either mode; logo downloads are skipped in this view.
-
     config FOOTBALL_WIFI_SSID
         string "WiFi SSID"
         default ""

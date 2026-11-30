@@ -32,7 +32,7 @@ football_wifi_status_t football_wifi_status(void)
     return status;
 }
 
-const char *football_wifi_reason_name(int reason)
+static const char *football_wifi_reason_name(int reason)
 {
     switch (reason) {
     case 0: return "Waiting for network";
@@ -50,16 +50,11 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = data;
-        char ip[16] = {0};
-        snprintf(ip, sizeof(ip), IPSTR, IP2STR(&event->ip_info.ip));
         portENTER_CRITICAL(&s_lock);
         s_status.phase = FOOTBALL_WIFI_CONNECTED;
-        s_status.retry_seconds = 0;
-        s_status.disconnect_reason = 0;
-        memcpy(s_status.ip, ip, sizeof(ip));
         portEXIT_CRITICAL(&s_lock);
         xEventGroupSetBits(s_events, CONNECTED_BIT);
-        ESP_LOGI(TAG, "Connected, IP: %s", ip);
+        ESP_LOGI(TAG, "Connected, IP: " IPSTR, IP2STR(&event->ip_info.ip));
     } else if ((base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) ||
                (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP)) {
         int reason = 0;
@@ -68,8 +63,6 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
         portENTER_CRITICAL(&s_lock);
         s_status.phase = FOOTBALL_WIFI_RETRYING;
-        s_status.disconnect_reason = reason;
-        s_status.ip[0] = '\0';
         portEXIT_CRITICAL(&s_lock);
         xEventGroupClearBits(s_events, CONNECTED_BIT);
         if (base == IP_EVENT) {
@@ -85,14 +78,13 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 static void connection_task(void *arg)
 {
     unsigned backoff = 1;
+    uint32_t attempt = 0;
     for (;;) {
         xEventGroupClearBits(s_events, CONNECTED_BIT | DISCONNECTED_BIT);
         portENTER_CRITICAL(&s_lock);
         s_status.phase = FOOTBALL_WIFI_CONNECTING;
-        s_status.retry_seconds = 0;
-        s_status.attempts++;
-        uint32_t attempt = s_status.attempts;
         portEXIT_CRITICAL(&s_lock);
+        ++attempt;
         ESP_LOGI(TAG, "Connecting, attempt %lu", (unsigned long)attempt);
 
         esp_err_t err = esp_wifi_connect();
@@ -113,16 +105,10 @@ static void connection_task(void *arg)
 
         portENTER_CRITICAL(&s_lock);
         s_status.phase = FOOTBALL_WIFI_RETRYING;
-        s_status.ip[0] = '\0';
         portEXIT_CRITICAL(&s_lock);
         xEventGroupClearBits(s_events, CONNECTED_BIT);
         ESP_LOGI(TAG, "Retrying in %u seconds", backoff);
-        for (unsigned remaining = backoff; remaining > 0; --remaining) {
-            portENTER_CRITICAL(&s_lock);
-            s_status.retry_seconds = remaining;
-            portEXIT_CRITICAL(&s_lock);
-            vTaskDelay(pdMS_TO_TICKS(1000));
-        }
+        vTaskDelay(pdMS_TO_TICKS(backoff * 1000));
         backoff = backoff < MAX_RETRY_SECONDS / 2 ? backoff * 2 : MAX_RETRY_SECONDS;
     }
 }
@@ -145,7 +131,7 @@ esp_err_t football_wifi_start(void)
     if (!ssid_len || ssid_len > 32 || pass_len > 64 ||
         (pass_len > 0 && pass_len < 8)) {
         ESP_LOGE(TAG, "Configure hotspot SSID/password in ESP Football Config (menuconfig)");
-        return ESP_OK; // Keep diagnostic UI/input alive with a configuration message.
+        return ESP_OK; // Keep the scoreboard responsive with a configuration message.
     }
     if (pass_len == 64 && strspn(password, "0123456789abcdefABCDEF") != 64) {
         ESP_LOGE(TAG, "A 64-character password must be a hexadecimal WPA key");
